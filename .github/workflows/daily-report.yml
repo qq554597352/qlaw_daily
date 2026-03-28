@@ -1,0 +1,129 @@
+name: 每日 AI·科技·金融科技 热点日报
+
+on:
+  schedule:
+    # 每天 UTC 03:00 = 北京时间 11:00
+    - cron: '0 3 * * *'
+  workflow_dispatch:  # 允许手动触发测试
+
+jobs:
+  daily-report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: 生成日报并推送飞书
+        env:
+          MINIMAX_API_KEY: ${{ secrets.MINIMAX_API_KEY }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+        run: |
+          python3 << 'EOF'
+          import json
+          import urllib.request
+          import urllib.error
+          from datetime import datetime, timezone, timedelta
+
+          # 北京时间
+          tz_beijing = timezone(timedelta(hours=8))
+          today = datetime.now(tz_beijing).strftime("%Y年%m月%d日")
+          weekdays = ["周一","周二","周三","周四","周五","周六","周日"]
+          weekday = weekdays[datetime.now(tz_beijing).weekday()]
+
+          import os
+          MINIMAX_API_KEY = os.environ["MINIMAX_API_KEY"]
+          FEISHU_WEBHOOK = os.environ["FEISHU_WEBHOOK"]
+
+          # 调用 MiniMax 生成日报
+          prompt = f"""你是一个科技热点分析师。今天是{today}（{weekday}）。
+
+          请生成一份简洁的热点日报，覆盖以下三个板块，每个板块 3-4 条：
+
+          1. 🤖 AI 领域热点（最新的大模型、AI产品、技术突破）
+          2. 🔬 科技领域热点（互联网、硬件、芯片、软件行业动态）
+          3. 💰 金融科技热点（支付、数字货币、金融AI、投资科技）
+
+          格式要求：
+          - 每条热点：【标题】+ 一句话说明（20字以内）
+          - 语言简洁，面向科技从业者
+          - 内容基于你的训练数据中最新的行业趋势
+
+          直接输出内容，不需要任何前缀说明。"""
+
+          payload = {
+              "model": "MiniMax-Text-01",
+              "messages": [
+                  {"role": "user", "content": prompt}
+              ],
+              "temperature": 0.7,
+              "max_tokens": 1000
+          }
+
+          req = urllib.request.Request(
+              "https://api.minimaxi.com/v1/text/chatcompletion_v2",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={
+                  "Content-Type": "application/json",
+                  "Authorization": f"Bearer {MINIMAX_API_KEY}"
+              },
+              method="POST"
+          )
+
+          try:
+              with urllib.request.urlopen(req, timeout=30) as resp:
+                  result = json.loads(resp.read().decode("utf-8"))
+                  content = result["choices"][0]["message"]["content"]
+          except Exception as e:
+              content = f"（AI生成失败：{e}，以下为备用内容）\n\n🤖 AI：GPT-5发布在即，OpenAI加速推进\n🔬 科技：苹果Vision Pro 2开发中\n💰 金融科技：数字人民币跨境支付试点扩展"
+
+          # 构造飞书消息
+          feishu_msg = {
+              "msg_type": "interactive",
+              "card": {
+                  "config": {"wide_screen_mode": True},
+                  "header": {
+                      "title": {
+                          "tag": "plain_text",
+                          "content": f"🔥 AI·科技·金融科技 热点日报 | {today} {weekday}"
+                      },
+                      "template": "blue"
+                  },
+                  "elements": [
+                      {
+                          "tag": "div",
+                          "text": {
+                              "tag": "lark_md",
+                              "content": content
+                          }
+                      },
+                      {
+                          "tag": "hr"
+                      },
+                      {
+                          "tag": "div",
+                          "text": {
+                              "tag": "lark_md",
+                              "content": f"*数据来源：MiniMax AI | 自动推送 via GitHub Actions*"
+                          }
+                      }
+                  ]
+              }
+          }
+
+          # 推送飞书
+          feishu_req = urllib.request.Request(
+              FEISHU_WEBHOOK,
+              data=json.dumps(feishu_msg).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST"
+          )
+
+          with urllib.request.urlopen(feishu_req, timeout=15) as resp:
+              result = json.loads(resp.read().decode("utf-8"))
+              print(f"飞书推送结果: {result}")
+              if result.get("code") == 0:
+                  print("✅ 日报推送成功！")
+              else:
+                  print(f"❌ 推送失败: {result}")
+                  exit(1)
+
+          EOF
